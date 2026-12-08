@@ -33,3 +33,16 @@ CREATE TABLE IF NOT EXISTS product_score (
   PRIMARY KEY (id),
   UNIQUE KEY uq_score_product_id (product_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='상품 점수';
+
+CREATE TABLE IF NOT EXISTS product_keyword (
+  product_id   BIGINT UNSIGNED NOT NULL,
+  keyword_id   BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (product_id, keyword_id),
+  KEY idx_pk_keyword (keyword_id, product_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='상품 키워드';
+
+CREATE TABLE IF NOT EXISTS keyword (
+  id    INT UNSIGNED  NOT NULL AUTO_INCREMENT,
+  name  VARCHAR(1024) NOT NULL,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='키워드';

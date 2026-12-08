@@ -1,4 +1,5 @@
 mysql-data
+qdrant-data
 .env
 .venv
 __pycache__
