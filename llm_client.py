@@ -6,7 +6,8 @@
   OLLAMA_HOST (기본 http://127.0.0.1:11434, `0.0.0.0` 같은 스킴 없는 값도 허용), OLLAMA_MODEL (기본 llama3.1:8b) - ollama
 
 두 클라이언트 모두 같은 인터페이스를 가진다.
-  classify(system, text, schema) -> dict   # schema(JSON Schema)에 맞는 구조화된 결과
+  classify(system, text, schema, max_tokens=512) -> dict   # schema(JSON Schema)에 맞는 구조화된 결과
+  (max_tokens는 claude에만 적용된다)
 """
 import json
 import os
@@ -49,7 +50,7 @@ class ClaudeClient:
         self.model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
         self._client = anthropic.Anthropic()
 
-    def classify(self, system: str, text: str, schema: dict) -> dict:
+    def classify(self, system: str, text: str, schema: dict, max_tokens: int = 512) -> dict:
         tool = {
             "name": "submit_result",
             "description": "분류 결과를 기록한다.",
@@ -58,7 +59,7 @@ class ClaudeClient:
         db.log.debug("llm[claude] model=%s system_chars=%d input=%r", self.model, len(system), text[:200])
         resp = self._client.messages.create(
             model=self.model,
-            max_tokens=512,
+            max_tokens=max_tokens,
             system=system,
             tools=[tool],
             tool_choice={"type": "tool", "name": "submit_result"},
@@ -77,7 +78,7 @@ class OllamaClient:
         self.model = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
         self.timeout = float(os.environ.get("OLLAMA_TIMEOUT", "60"))
 
-    def classify(self, system: str, text: str, schema: dict) -> dict:
+    def classify(self, system: str, text: str, schema: dict, max_tokens: int = 512) -> dict:
         # Ollama의 structured outputs(format=JSON Schema)로 출력 형식을 강제한다.
         body = {
             "model": self.model,

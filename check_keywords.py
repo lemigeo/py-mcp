@@ -66,8 +66,12 @@ def validate(res: dict, expected: str | None, page_size: int = 5) -> list[str]:
     scores = [i.get("score") for i in items]
     if any(s is None for s in scores):
         errs.append("score 누락")
-    elif scores != sorted(scores, reverse=True):
-        errs.append(f"점수 내림차순 아님: {scores}")
+    else:
+        # 벡터 검색을 쓰면: 키워드 일치 수 → 유사도 → (유사도 없는 상품은) 점수
+        ranks = [(i.get("keyword_hits", 0), i.get("similarity", -1.0),
+                  0 if "similarity" in i else i["score"]) for i in items]
+        if ranks != sorted(ranks, reverse=True):
+            errs.append(f"정렬 순서가 다름 (키워드 일치 수, 유사도, 점수): {ranks}")
     ids = [i.get("id") for i in items]
     if len(ids) != len(set(ids)):
         errs.append(f"상품 id 중복: {ids}")

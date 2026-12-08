@@ -4,7 +4,7 @@ services:
     container_name: py-mcp-mysql
     restart: unless-stopped
     ports:
-      - "127.0.0.1:4406:3306"   # 루프백에만 바인딩. 외부에 노출하지 않는다.
+      - "127.0.0.1:4406:3306"
     environment:
       MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: mcp
@@ -21,3 +21,12 @@ services:
       timeout: 5s
       retries: 20
       start_period: 30s
+
+  qdrant:
+    image: qdrant/qdrant
+    container_name: py-mcp-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - ./qdrant-data:/qdrant/storage

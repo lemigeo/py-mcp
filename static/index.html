@@ -68,7 +68,10 @@ function itemList(items) {
   const ul = el("ul", "items");
   for (const it of items) {
     const li = el("li");
-    li.append(el("span", "", it.name), el("span", "score", "점수 " + Number(it.score).toFixed(2)));
+    const name = el("span", "", it.name);
+    if ((it.matched_keywords || []).length) name.append(el("span", "sub ok", " · " + it.matched_keywords.join(", ")));
+    if (it.reason) name.append(el("p", "sub", it.reason));
+    li.append(name, el("span", "score", "점수 " + Number(it.score).toFixed(2)));
     ul.append(li);
   }
   return ul;
@@ -81,11 +84,13 @@ function render(data, append) {
 
   if (!append) {
     for (const m of data.messages || []) out.append(el("div", "msg", m));
+    if (data.answer) out.append(el("p", "", data.answer));
     if ((data.matched_categories || []).length) {
       const chips = el("div", "chips");
       for (const c of data.matched_categories) chips.append(el("span", "chip", c.name + " (" + c.en_name + ")"));
       out.append(chips);
     }
+    if ((data.keywords || []).length) out.append(el("p", "sub", "키워드: " + data.keywords.join(", ")));
   }
 
   let list = out.querySelector("ul.items.main");
