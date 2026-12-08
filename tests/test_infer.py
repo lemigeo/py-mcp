@@ -148,16 +148,145 @@ class MatchInTextTest(unittest.TestCase):
 
     def test_recommend_skips_llm_on_name_match(self):
         with mock.patch.object(rec, "list_categories", return_value=CATS), \
+             mock.patch.object(rec, "find_keywords_in_text", return_value=None), \
              mock.patch.object(rec, "infer", side_effect=AssertionError("LLM 호출 금지")), \
              mock.patch.object(rec, "_search", return_value={"mode": "recommend", "items": []}), \
              mock.patch.object(rec, "nearby_section", return_value={}):
             res = rec.recommend("오사카")
-        self.assertEqual(res["inferred"], {"categories": [102], "source": "name_match"})
+        self.assertEqual(res["inferred"], {"categories": [102], "keywords": [], "source": "name_match"})
 
     def test_enum_omitted_for_large_candidate_lists(self):
         many = [cat(1000 + i, f"지역{i}", f"Region{i}") for i in range(rec.ENUM_MAX + 1)]
         _, client = run_infer({"categories": [1000]}, text="아무거나", cats=many)
         self.assertNotIn("enum", client.calls[0]["schema"]["properties"]["categories"]["items"])
+
+class KeywordTest(unittest.TestCase):
+    def recommend(self, text, literal, answer=None, error=None):
+        client = FakeClient(answer)
+        if error:
+            client.classify = mock.Mock(side_effect=error)
+        with mock.patch.object(rec, "list_categories", return_value=CATS), \
+             mock.patch.object(rec, "find_keywords_in_text", return_value=literal), \
+             mock.patch.object(rec.llm_client, "get_client", return_value=client), \
+             mock.patch.object(rec, "_search", return_value={"mode": "recommend", "items": []}) as search, \
+             mock.patch.object(rec, "nearby_section", return_value={}):
+            res = rec.recommend(text)
+        self.assertEqual(search.call_args.args[4], res["inferred"]["keywords"])
+        return res["inferred"], client
+
+    def test_region_and_literal_keyword_skip_llm(self):
+        inferred, client = self.recommend("오사카 야경", ["야경"])
+        self.assertEqual((inferred["categories"], inferred["keywords"], client.calls), ([102], ["야경"], []))
+
+    def test_llm_adds_keywords_but_keeps_named_region(self):
+        inferred, client = self.recommend("오사카에서 연인이랑 밤에", [],
+                                          {"categories": [101], "keywords": ["야경", "데이트", "오사카", "밤"]})
+        self.assertEqual(inferred["categories"], [102])
+        self.assertEqual(inferred["keywords"], ["야경", "데이트"])  # 지역 이름과 1글자는 제외
+        self.assertNotIn("enum", client.calls[0]["schema"]["properties"]["keywords"]["items"])
+
+    def test_llm_failure_falls_back_to_name_match(self):
+        inferred, _ = self.recommend("오사카 야경 보고 싶어", ["야경"], error=RuntimeError("down"))
+        self.assertEqual((inferred["categories"], inferred["keywords"]), ([102], ["야경"]))
+
+    def test_query_joins_keyword_table_and_binds_in_order(self):
+        sql, params = rec.build_product_query([102], page=2, keywords=["야경", "가족 여행"])
+        self.assertIn("LEFT JOIN keyword k ON k.id = pk.keyword_id", sql)
+        self.assertEqual(params, (102, "%야경%", "%가족여행%", "%야경%", "%가족여행%",
+                                  rec.PAGE_SIZE + 1, rec.PAGE_SIZE))
+        self.assertEqual(sql.count("%s"), len(params))
+        self.assertIn("ORDER BY keyword_hits DESC, score DESC, p.id ASC", sql)
+
+    def test_like_wildcards_are_escaped(self):
+        self.assertEqual(rec._like("50%_"), "%50\\%\\_%")
+
+    def test_query_without_keywords_does_not_touch_tables(self):
+        self.assertNotIn("keyword", rec.build_product_query([102], page=1)[0])
+
+
+class AnswerTest(unittest.TestCase):
+    ITEMS = [{"id": 1, "name": "A &amp; B", "score": 1.0, "matched_keywords": ["맛집"]}]
+
+    def run_add(self, classify):
+        result = {"items": [dict(i) for i in self.ITEMS], "keywords": ["맛집"]}
+        client = mock.Mock()
+        client.classify = classify
+        with mock.patch.object(rec.llm_client, "get_client", return_value=client), \
+             mock.patch.object(rec, "RAG_ANSWER", True):
+            rec.add_answer(result, "오사카 맛집")
+        return result
+
+    def test_retrieved_items_are_the_context(self):
+        classify = mock.Mock(return_value={"answer": "요약", "reasons": [
+            {"product_id": 1, "reason": "이유"}, {"product_id": 999, "reason": "없는 상품"}]})
+        result = self.run_add(classify)
+        self.assertEqual((result["answer"], result["items"][0]["reason"]), ("요약", "이유"))
+        prompt = classify.call_args.args[1]
+        self.assertIn("A & B", prompt)
+        self.assertIn("맛집", prompt)
+
+    def test_failure_keeps_search_result(self):
+        result = self.run_add(mock.Mock(side_effect=RuntimeError("down")))
+        self.assertNotIn("answer", result)
+        self.assertEqual(len(result["items"]), 1)
+
+class VectorTest(unittest.TestCase):
+    def test_similarity_orders_between_keywords_and_score(self):
+        sql, params = rec.build_product_query([102], page=1, keywords=["야경"], similar_ids=[7, 8, 9])
+        self.assertIn("ORDER BY keyword_hits DESC, FIELD(p.id, %s,%s,%s) DESC, score DESC", sql)
+        self.assertEqual(params, (102, "%야경%", "%야경%", 9, 8, 7, rec.PAGE_SIZE + 1, 0))
+        self.assertEqual(sql.count("%s"), len(params))
+
+    def test_failure_returns_empty(self):
+        with mock.patch.object(rec.vector_search, "ENABLED", True), \
+             mock.patch.object(rec.vector_search.embedding, "embed", side_effect=OSError("down")):
+            self.assertEqual(rec.vector_search.similar("야경", [102]), [])
+
+    def run_recommend(self, text):
+        with mock.patch.object(rec, "list_categories", return_value=CATS), \
+             mock.patch.object(rec, "find_keywords_in_text", return_value=None), \
+             mock.patch.object(rec, "infer", return_value={"categories": [102]}), \
+             mock.patch.object(rec, "_search", return_value={"items": []}) as search, \
+             mock.patch.object(rec, "nearby_section", return_value={}):
+            rec.recommend(text)
+        return search.call_args.args[5]
+
+    def test_region_only_query_skips_vector_search(self):
+        self.assertIsNone(self.run_recommend("오사카"))
+        self.assertEqual(self.run_recommend("오사카 밤 풍경"), "오사카 밤 풍경")
+
+
+class IndexJobTest(unittest.TestCase):
+    def setUp(self):
+        import build_index
+        self.bi = build_index
+        build_index._job.update(state="idle", indexed=0, total=None, error=None)
+
+    def run_job(self, build):
+        with mock.patch.object(self.bi.db, "query", return_value=[{"n": 3}]), \
+                mock.patch.object(self.bi, "build", side_effect=build), \
+                mock.patch.object(self.bi.threading, "Thread") as thread:
+            first, second = self.bi.start_job(), self.bi.start_job()
+            self.assertTrue(first["started"])
+            self.assertFalse(second["started"])  # 실행 중에는 새로 시작하지 않는다
+            thread.assert_called_once()
+            thread.call_args.kwargs["target"]()
+        return self.bi.job_status()
+
+    def test_done(self):
+        def build(category_ids, recreate, on_progress):
+            self.assertEqual((category_ids, recreate), ([], False))  # 전체, 기존 색인 유지
+            on_progress(3)
+            return 3
+        status = self.run_job(build)
+        self.assertEqual((status["state"], status["indexed"], status["total"]), ("done", 3, 3))
+
+    def test_error(self):
+        def build(*args, **kwargs):
+            raise RuntimeError("Ollama 연결 실패")
+        with self.assertLogs("py-mcp.index", "ERROR"):
+            status = self.run_job(build)
+        self.assertEqual((status["state"], status["error"]), ("error", "Ollama 연결 실패"))
 
 
 if __name__ == "__main__":

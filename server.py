@@ -12,6 +12,7 @@ try:  # mcp 2.x
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP
 
+import build_index
 import db
 import recommend as rec
 import weather
@@ -19,7 +20,7 @@ import weather
 mcp = FastMCP("py-mcp")
 
 # 모델에 노출할 테이블 화이트리스트
-ALLOWED_TABLES = {"product", "category", "product_category", "product_score"}
+ALLOWED_TABLES = {"product", "category", "product_category", "product_score", "product_keyword", "keyword"}
 
 
 @mcp.tool()
@@ -71,7 +72,10 @@ def search_products(keyword: str, page: int = 1, date: str = "") -> dict:
 
 @mcp.tool()
 def recommend_products(text: str, page: int = 1, date: str = "") -> dict:
-    """추천 검색: 사용자 텍스트에서 AI가 카테고리(1개 이상)를 유추해 상품을 score 내림차순으로 5개씩 반환한다.
+    """추천 검색: 사용자 텍스트에서 AI가 카테고리(1개 이상)와 키워드를 유추해 상품을 5개씩 반환한다.
+
+    정렬은 일치한 키워드 수(keyword_hits) → 검색어와의 벡터 유사도(similarity) → score 순이다. 각 상품의 matched_keywords가 추천 근거다.
+    1페이지에는 검색한 상품만 근거로 만든 answer(요약)와 상품별 reason이 함께 올 수 있다.
 
     1페이지에는 nearby가 함께 온다: 찾은 지역과 좌표가 가까운 다른 카테고리 중 맑은 날이 있는 지역의 상품이며
     본 결과와 구분해서 보여줄 것. 찾은 지역에 맑은 날이 없으면 messages에 안내가 들어간다.
@@ -110,6 +114,21 @@ _FORBIDDEN = re.compile(
     r"into\s+outfile|load_file|sleep|benchmark)\b",
     re.IGNORECASE,
 )
+
+
+@mcp.tool()
+def start_vector_index() -> dict:
+    """모든 카테고리의 상품 벡터 색인(Qdrant)을 백그라운드로 시작한다. 사용자가 색인을 요청했을 때만 사용.
+
+    MySQL은 읽기만 한다. 이미 실행 중이면 started가 false다. 진행 상황은 get_vector_index_status로 확인한다.
+    """
+    return build_index.start_job()
+
+
+@mcp.tool()
+def get_vector_index_status() -> dict:
+    """벡터 색인 상태: state(idle|running|done|error), indexed(처리한 상품 수), total(전체 상품 수), error."""
+    return build_index.job_status()
 
 
 @mcp.tool()
